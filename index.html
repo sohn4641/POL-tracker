@@ -958,10 +958,20 @@
   }
   function setStatus(s, m) { document.getElementById('status-dot').className = 'pulse-dot ' + s; document.getElementById('status-text').textContent = m; }
 
-  async function fetchJSON(url, ms = 9000) {
-    const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
-    try { const r = await fetch(url, { cache: 'no-store', signal: c.signal }); if (!r.ok) throw new Error(url.split('/')[2] + ' → ' + r.status); return await r.json(); }
-    finally { clearTimeout(t); }
+  // Fetch JSON with timeout + automatic retry/backoff on 429 (rate limit) or timeout.
+  async function fetchJSON(url, ms = 9000, retries = 2) {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
+      try {
+        const r = await fetch(url, { cache: 'no-store', signal: c.signal });
+        if (r.status === 429 && attempt < retries) { await new Promise(s => setTimeout(s, 1500 * (attempt + 1))); continue; }
+        if (!r.ok) throw new Error(url.split('/')[2] + ' → ' + r.status);
+        return await r.json();
+      } catch (e) {
+        if (attempt >= retries) throw e;
+        await new Promise(s => setTimeout(s, 1200 * (attempt + 1)));
+      } finally { clearTimeout(t); }
+    }
   }
 
   // ════════════════ TAB SWITCHING ════════════════
@@ -969,6 +979,8 @@
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    // lazy-load the history chart the first time its tab is opened
+    if (name === 'history' && !historyLoaded) loadHistoryChart();
   }
 
   // ════════════════ 1. MARKET DATA (CoinGecko) ════════════════
@@ -1122,6 +1134,7 @@
   let data365 = null;
   let rangeCache = {};
   let currentRange = '1M';
+  let historyLoaded = false;
 
   async function fetchDays(n) {
     const d = await fetchJSON(`https://api.coingecko.com/api/v3/coins/${COINGECKO_ID}/market_chart?vs_currency=usd&days=${n}`, 15000);
@@ -1175,13 +1188,24 @@
     }
   }
 
-  async function loadPriceData() {
-    const dash = selectRange(currentRange); // resolves even on error (handled inside)
-    const hist = (async () => {
+  async function loadHistoryChart() {
+    try {
       const full = await get365();
       drawHistoryChart(fullArc(full));
-    })().catch(() => { const w = document.getElementById('hist-chart-wrap'); if (w) w.innerHTML = '<div class="chart-loading">History chart unavailable — try refresh.</div>'; });
-    await Promise.allSettled([dash, hist]);
+      historyLoaded = true;
+    } catch (e) {
+      historyLoaded = false;
+      const w = document.getElementById('hist-chart-wrap');
+      if (w) w.innerHTML = '<div class="chart-loading">History chart unavailable (rate limit) — reopen this tab or refresh.</div>';
+    }
+  }
+
+  async function loadPriceData() {
+    // Always load the dashboard chart. Load the history chart only if its tab is
+    // currently open (or was already loaded) — this halves CoinGecko calls on first view.
+    await selectRange(currentRange);
+    const histActive = document.getElementById('tab-history').classList.contains('active');
+    if (histActive || historyLoaded) await loadHistoryChart();
   }
 
   const chartState = { prices: [], W: 1000, H: 300, padL: 48, padR: 14, padT: 16, padB: 26, ymin: 0, ymax: 1 };
@@ -1518,7 +1542,7 @@
   async function loadAllData() {
     setStatus('loading', 'Fetching live data from CoinGecko, DeFiLlama, GitHub & news…');
     // clear price caches so every range re-fetches fresh data on reload
-    data365 = null; rangeCache = {};
+    data365 = null; rangeCache = {}; historyLoaded = false;
     // reset skeletons
     ['stat-price','stat-mcap','stat-vol','stat-supply'].forEach(id => { const e = document.getElementById(id); if (e) { e.className='stat-value loading'; e.textContent=' '; } });
     setHTML('exec-summary-content', '<div class="skeleton-text"></div><div class="skeleton-text"></div><div class="skeleton-text short"></div><div style="height:14px"></div><div class="skeleton-text"></div><div class="skeleton-text"></div><div class="skeleton-text short"></div>');
