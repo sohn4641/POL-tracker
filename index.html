@@ -170,6 +170,12 @@
     .exec-summary p { font-size: 15px; line-height: 1.7; color: #E0E0E0; margin-bottom: 14px; }
     .exec-summary p:last-child { margin-bottom: 0; }
     .exec-summary strong { color: var(--mavan-white); }
+    .exec-summary .drv-list { list-style: none; margin: 10px 0 16px; }
+    .exec-summary .drv-list li { padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.12); }
+    .exec-summary .drv-list li:last-child { border-bottom: none; }
+    .exec-summary .drv-list a { color: #fff; text-decoration: none; font-size: 14px; font-weight: 500; line-height: 1.4; }
+    .exec-summary .drv-list a:hover { color: var(--poly-violet); }
+    .exec-summary .drv-src { display: block; font-family: 'Roboto Mono', monospace; font-size: 10px; color: var(--poly-violet); margin-top: 3px; letter-spacing: 0.04em; text-transform: uppercase; }
     .skeleton-text {
       height: 14px;
       background: linear-gradient(90deg, #2a2a2a 25%, #3a3a3a 50%, #2a2a2a 75%);
@@ -1068,9 +1074,13 @@
   // Primary: rss2json (CORS-enabled, keyless). Fallback: allorigins XML proxy.
   // Both convert a Google News RSS query into headlines — no API key required.
   async function loadNews() {
+    // `when:7d` forces Google News to return only the LAST 7 DAYS (newest first),
+    // instead of relevance-sorted evergreen articles that can be weeks old.
+    // The 10-min cache-buster stops the proxy from serving a stale cached copy.
+    const bucket = Math.floor(Date.now() / (10 * 60 * 1000));
     const rssUrl = 'https://news.google.com/rss/search?q=' +
-      encodeURIComponent('(Polygon POL OR "Polygon crypto" OR "Polygon blockchain" OR "MATIC POL")') +
-      '&hl=en-US&gl=US&ceid=US:en';
+      encodeURIComponent('(Polygon POL OR "Polygon crypto" OR "Polygon blockchain" OR "MATIC POL") when:7d') +
+      '&hl=en-US&gl=US&ceid=US:en&cb=' + bucket;
 
     let news = null;
 
@@ -1098,6 +1108,8 @@
     }
 
     if (!news || !news.length) throw new Error('news feed unavailable');
+    // newest first (guards against any relevance ordering slipping through)
+    news.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
     news = news.slice(0, 6);
     state.news = news;
 
@@ -1442,23 +1454,24 @@
       rank #${m.rank || '—'}) — well below its prior cycle highs. POL is the staking and governance token that secures the validator
       set and, under the Polygon 2.0 vision, is designed to be "hyperproductive," restaked across many chains via the <strong>AggLayer</strong>.</p>`;
 
-    // Paragraph 2 — recent events / price drivers (dynamic)
+    // Paragraph 2 — recent drivers, rebuilt LIVE from the freshest headlines each load
     const c7 = fmtChange(m.c7), c30 = fmtChange(m.c30);
     const dir = m.c7 >= 0 ? 'gained' : 'declined';
-    let headlines = '';
+    let driversHtml;
     if (state.news && state.news.length) {
-      const top = state.news.slice(0, 3).map(n => `“${n.title}”${n.source ? ' (' + n.source + ')' : ''}`).join('; ');
-      headlines = ` The latest headlines moving sentiment: ${top}.`;
+      const items = state.news.slice(0, 4).map(n =>
+        `<li><a href="${n.link}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a>` +
+        `<span class="drv-src">${escapeHtml(n.source)}${n.date ? ' · ' + relTime(n.date) : ''}</span></li>`).join('');
+      driversHtml = `<ul class="drv-list">${items}</ul>`;
+    } else {
+      driversHtml = `<p style="color:#C9B8F0">Live headlines are loading — the feed below refreshes on every visit.</p>`;
     }
     const p2 = `<h4>Recent Price Drivers &amp; Network Advancements</h4>
-      <p>Over the past week POL has <strong>${dir} ${Math.abs(m.c7 || 0).toFixed(1)}%</strong> (${c7.text}; 30-day ${c30.text}),
-      extending a multi-year downtrend (down roughly 25% year-to-date). The dominant themes right now are: <strong>(1)</strong> a decisive
-      <strong>strategic pivot to payments</strong> — Polygon's new "Open Money Stack" (one-API cash ramps + stablecoin transfers) aims to make
-      it the settlement layer for global stablecoin flows; <strong>(2)</strong> the planned <strong>shutdown of Polygon zkEVM Mainnet Beta</strong>
-      (sequencer off July 1, 2026) to redirect resources toward payments and the AggLayer — a focusing move that also raises execution-risk
-      questions; and <strong>(3)</strong> the <strong>Gigagas roadmap</strong>, which delivered the Bhilai, Rio and Madhugiri upgrades
-      (1,000+ TPS, ~5s finality, sub-second blocks) and targets <strong>100,000 TPS</strong>.${headlines}
-      The overhang remains intense L2 competition (Arbitrum, Base, OP, zkSync) and unresolved questions about how growth accrues value to POL.</p>`;
+      <p>Over the past week POL has <strong>${dir} ${Math.abs(m.c7 || 0).toFixed(1)}%</strong> (7-day ${c7.text}; 30-day ${c30.text}).
+      The stories moving the market right now — pulled live from the last several days of coverage:</p>
+      ${driversHtml}
+      <p>Structurally, POL's trajectory stays tied to Polygon's pivot into stablecoin payments and RWAs, the Gigagas performance
+      roadmap and AggLayer, and how it fares against intense L2 competition (Arbitrum, Base, OP, zkSync) and questions about value accrual to POL.</p>`;
 
     setHTML('exec-summary-content', p1 + p2);
   }
