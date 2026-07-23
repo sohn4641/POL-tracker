@@ -1071,13 +1071,28 @@
   }
 
   // ════════════════ 4. News / price drivers ════════════════
-  // A Google News RSS search (restricted to the last 7 days) is fetched through a
-  // CORS proxy and parsed client-side. We try several proxies in order of reliability —
-  // allorigins first (rss2json's keyless tier frequently rate-limits with 422s).
+  // News is fetched ONCE PER DAY and cached in localStorage: the first load of a new
+  // calendar day fetches fresh headlines; every later load that day (incl. auto-refresh
+  // and the Refresh button) reuses the saved copy — no repeated proxy calls.
+  const NEWS_CACHE_KEY = 'polNewsDaily';
+  function todayKey() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
   async function loadNews() {
-    // `when:7d` forces Google News to return only the LAST 7 DAYS (newest first),
-    // instead of relevance-sorted evergreen articles that can be weeks old.
-    // The 10-min cache-buster stops a proxy from serving a stale cached copy.
+    // 1. Serve today's cached news if we already fetched it today.
+    try {
+      const c = JSON.parse(localStorage.getItem(NEWS_CACHE_KEY) || 'null');
+      if (c && c.date === todayKey() && Array.isArray(c.items) && c.items.length) {
+        renderNews(c.items);
+        return;
+      }
+    } catch (e) { /* ignore cache read errors */ }
+
+    // 2. First load of the day — fetch fresh via a Google News RSS search (last 7 days).
+    //    `when:7d` = newest-only; tried through several CORS proxies (allorigins first,
+    //    since rss2json's keyless tier frequently 422-rate-limits).
     const bucket = Math.floor(Date.now() / (10 * 60 * 1000));
     const rssUrl = 'https://news.google.com/rss/search?q=' +
       encodeURIComponent('(Polygon POL OR "Polygon crypto" OR "Polygon blockchain" OR "MATIC POL") when:7d') +
@@ -1096,7 +1111,6 @@
         pubDate: (it.querySelector('pubDate') || {}).textContent || ''
       }));
 
-    // Ordered sources — most reliable first. First one that yields items wins.
     const sources = [
       async () => parseXml(await (await timedFetch('https://api.allorigins.win/raw?url=' + enc)).text()),
       async () => parseXml(((await (await timedFetch('https://api.allorigins.win/get?url=' + enc)).json()).contents) || ''),
@@ -1108,12 +1122,15 @@
       try { const got = await src(); if (got && got.length) { news = got; break; } } catch (e) { /* try next proxy */ }
     }
 
-    if (!news || !news.length) throw new Error('news feed unavailable');
-    // newest first (guards against any relevance ordering slipping through)
-    news.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+    if (!news || !news.length) throw new Error('news feed unavailable'); // stays uncached → retries next load until it succeeds once today
+    news.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)); // newest first
     news = news.slice(0, 6);
-    state.news = news;
+    try { localStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({ date: todayKey(), items: news })); } catch (e) { /* ignore quota errors */ }
+    renderNews(news);
+  }
 
+  function renderNews(news) {
+    state.news = news;
     setHTML('news-feed', news.map(n => `<li class="feed-item"><a href="${n.link}" target="_blank" rel="noopener">
       <span class="feed-title">${escapeHtml(n.title)}</span>
       <span class="feed-meta"><span class="feed-source">${escapeHtml(n.source)}</span> ${n.date ? relTime(n.date) : ''}</span></a></li>`).join(''));
